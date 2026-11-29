@@ -583,7 +583,7 @@ function ultimaFecha(m){ return m.fechas.length ? m.fechas[m.fechas.length - 1] 
 function primeraFecha(m){ return m.fechas.length ? m.fechas[0] : null; }
 function cargados(m, desde, hasta){ return m.fechas.filter(function(f){ return f >= desde && f <= hasta; }); }
 
-/* per = { modo: 'dia'|'semana'|'mes'|'todo'|'rango', ref, desde, hasta } */
+/* per = { modo: 'dia'|'semana'|'mes'|'anio'|'rango', ref, desde, hasta }  ('todo' se retiró el 29/11/2026: lo sustituye 'anio') */
 function resolverPeriodo(m, per){
   var ult = ultimaFecha(m), prim = primeraFecha(m), desde, hasta, etiqueta, sust, pasado;
   if (!ult) return { modo: per.modo, vacio: true, fechas: [], etiqueta: '', sust: 'periodo' };
@@ -591,6 +591,7 @@ function resolverPeriodo(m, per){
     case 'dia':    desde = hasta = per.ref; etiqueta = fmtFechaLarga(per.ref); sust = 'día'; break;
     case 'semana': desde = lunesDe(per.ref); hasta = sumarDias(desde, 6); etiqueta = etiquetaSemana(desde); sust = 'semana'; break;
     case 'mes':    desde = inicioMes(per.ref); hasta = finMes(per.ref); etiqueta = nombreMes(per.ref); sust = 'mes'; break;
+    case 'anio':   desde = per.ref.slice(0, 4) + '-01-01'; hasta = per.ref.slice(0, 4) + '-12-31'; etiqueta = 'Año ' + per.ref.slice(0, 4); sust = 'año'; break;
     case 'rango':  desde = per.desde; hasta = per.hasta; if (desde > hasta){ var t = desde; desde = hasta; hasta = t; }
                    etiqueta = fmtFecha(desde) + ' – ' + fmtFecha(hasta); sust = 'periodo'; break;
     default:       desde = prim; hasta = ult; etiqueta = 'Todo el histórico'; sust = 'periodo';
@@ -610,6 +611,7 @@ function mismoDiaAnioAnterior(iso){ var md = iso.slice(5); if (md === '02-29') r
 function periodoComparable(m, p){
   if (p.vacio || p.modo === 'todo' || !p.fechas.length) return null;
   if (p.modo === 'mes') return comparableInteranual(m, p);
+  if (p.modo === 'anio') return comparableAnual(m, p);
   var desde, hasta, etiqueta;
   if (p.modo === 'dia'){ desde = hasta = sumarDias(p.desde, -7); etiqueta = 'el ' + fmtFechaLarga(desde); }
   else if (p.modo === 'semana'){ desde = sumarDias(p.desde, -7); hasta = sumarDias(p.hastaEf, -7); etiqueta = 'la semana anterior'; }
@@ -640,6 +642,32 @@ function comparableInteranual(m, p){
            completo: fechas.length > 0 && fechas.length * 2 >= nEsp, parcial: fechas.length < nEsp,
            etiqueta: 'el mismo mes de ' + y, corto: String(y), anio: y, interanual: true, secundario: comparableMesAnterior(m, p) };
 }
+/* Vista anual: el año frente al año anterior, con las mismas reglas que el mes (días equivalentes: el 5 de marzo con el 5 de marzo;
+   si el año está en curso, hasta el mismo día; si en el año anterior falta más de la mitad de los días, no se compara). */
+function comparableAnual(m, p){
+  var y = +p.desde.slice(0, 4) - 1, desde = y + '-01-01', hasta = y + p.hastaEf.slice(4);
+  if (hasta.slice(5) === '02-29') hasta = y + '-02-28';
+  var nEsp = isoNum(hasta) - isoNum(desde) + 1, conDatos = {}, nAnt = 0;
+  cargados(m, desde, hasta).forEach(function(f){ conDatos[f] = true; nAnt++; });
+  var fechasAct = [], fechas = [];
+  p.fechas.forEach(function(f){ var g = mismoDiaAnioAnterior(f); if (g && conDatos[g]){ fechasAct.push(f); fechas.push(g); } });
+  return { desde: desde, hasta: hasta, fechas: fechas, fechasAct: fechasAct, nEsperados: nEsp, conDatosAnt: nAnt, faltanAnt: nEsp - nAnt,
+           completo: fechas.length > 0 && fechas.length * 2 >= nEsp, parcial: fechas.length < nEsp,
+           etiqueta: 'el año ' + y, corto: String(y), anio: y, interanual: true, anual: true };
+}
+/* Mes a mes del año elegido frente al mismo mes del año anterior (días equivalentes en cada mes). */
+function mesesAnual(m, p){
+  var y = p.desde.slice(0, 4), out = [];
+  for (var i = 1; i <= 12; i++){
+    var ini = y + '-' + pad(i) + '-01'; if (ini > p.hastaEf) break;
+    var pm = resolverPeriodo(m, { modo: 'mes', ref: ini });
+    var cm = pm.fechas.length ? comparableInteranual(m, pm) : null, a = agregar(m, pm.fechas);
+    var ok = cm && cm.completo, ae = ok ? agregarEquivalente(m, a, cm) : null, ac = ok ? agregar(m, cm.fechas) : null;
+    out.push({ mes: ini, dias: pm.fechas.length, enCurso: pm.enCurso, c: a.c, ant: ac ? ac.c : null, eq: ae ? ae.c : null,
+               v: ok ? pctVar(ae.c, ac.c) : null, parcial: ok && cm.parcial, diasEq: ok ? cm.fechas.length : 0, conDatosAnt: cm ? cm.conDatosAnt : 0 });
+  }
+  return out;
+}
 /* Lo del periodo actual que se compara: si la comparación es en días equivalentes, solo esos días. */
 function agregarEquivalente(m, a, comp){ return comp && comp.fechasAct && comp.fechasAct.length !== a.fechas.length ? agregar(m, comp.fechasAct) : a; }
 /* Variación «a igualdad de calendario» (solo interanual): venta media de cada día de la semana de este año
@@ -657,7 +685,7 @@ function igualCalendario(m, comp){
 /* Texto de los días que se comparan cuando faltan días en alguno de los dos años. */
 function textoEquivalentes(comp){
   if (!comp || !comp.interanual || !comp.parcial) return '';
-  return 'en los ' + comp.fechas.length + ' días con datos en los dos años' + (comp.faltanAnt > 0 ? ' (faltan ' + comp.faltanAnt + ' ' + (comp.faltanAnt === 1 ? 'día' : 'días') + ' de ' + comp.anio + ')' : '');
+  return 'en los ' + fmtNum(comp.fechas.length) + ' días con datos en los dos años' + (comp.faltanAnt > 0 ? ' (faltan ' + comp.faltanAnt + ' ' + (comp.faltanAnt === 1 ? 'día' : 'días') + ' de ' + comp.anio + ')' : '');
 }
 
 /* ---------- Evolución ---------- */
@@ -774,7 +802,7 @@ function lectura(m, a, comp, p, nombres){
   if (po) out.push('Postre líder: ' + po.n + ' (' + fmtNum(po.u) + ' uds.)');
   var cs = lista(a.centros).filter(function(c){ return c.c > 0; }).sort(function(x, y){ return y.c - x.c; });
   if (cs.length > 1 && a.c > 0){
-    var art = p.sust === 'día' || p.sust === 'mes' ? 'del' : 'de la';
+    var art = p.sust === 'día' || p.sust === 'mes' || p.sust === 'año' ? 'del' : 'de la';
     var de = p.sust === 'periodo' ? 'del periodo' : art + ' ' + p.sust;
     out.push(cs[0].n + ' concentra el ' + fmtPct(cs[0].c / a.c * 100) + ' de la facturación ' + de + '.');
   }
@@ -903,7 +931,7 @@ return {
   MESES: MESES, MESES_C: MESES_C, DIAS_C: DIAS_C, DIAS_L: DIAS_L,
   normalizarClasif: normalizarClasif, crearModelo: crearModelo, catDe: catDe, subDe: subDe,
   agregar: agregar, ordenar: ordenar, ranking: ranking, lista: lista, entradasPorProveedor: entradasPorProveedor, listaMusicos: listaMusicos, proveedoresConocidos: proveedoresConocidos,
-  ultimaFecha: ultimaFecha, primeraFecha: primeraFecha, cargados: cargados, resolverPeriodo: resolverPeriodo, periodoComparable: periodoComparable, agregarEquivalente: agregarEquivalente, igualCalendario: igualCalendario, textoEquivalentes: textoEquivalentes,
+  ultimaFecha: ultimaFecha, primeraFecha: primeraFecha, cargados: cargados, resolverPeriodo: resolverPeriodo, periodoComparable: periodoComparable, mesesAnual: mesesAnual, agregarEquivalente: agregarEquivalente, igualCalendario: igualCalendario, textoEquivalentes: textoEquivalentes,
   serieDiaria: serieDiaria, mediaPorDiaSemana: mediaPorDiaSemana,
   historialPrecio: historialPrecio, perdidaHistorica: perdidaHistorica, baseProducto: baseProducto, productoPorDiaSemana: productoPorDiaSemana, simularLinea: simularLinea, simularConjunto: simularConjunto, tablaEscenarios: tablaEscenarios,
   llamadaMin: llamadaMin, llamadaDudosa: llamadaDudosa, fmtLlamada: fmtLlamada, crearServicio: crearServicio, ventasSala: ventasSala, servicioPeriodo: servicioPeriodo, servicioSerie: servicioSerie, servicioPorDiaSemana: servicioPorDiaSemana, diasSinDatos: diasSinDatos, lectura: lectura, frenteA: frenteA
@@ -1686,17 +1714,17 @@ function snapDia(f){
   var prev = null; fs.forEach(function(x){ if (x <= f) prev = x; });
   return prev || fs[0];
 }
-function perState(){ return { modo: S.modo, ref: S.modo === 'dia' ? snapDia(S.anchor) : S.anchor, desde: S.rango.desde, hasta: S.rango.hasta }; }
+function perState(){ return { modo: S.modo, ref: S.modo === 'dia' ? snapDia(S.anchor) : (S.modo === 'anio' ? S.anchor.slice(0, 4) + '-01-01' : S.anchor), desde: S.rango.desde, hasta: S.rango.hasta }; }
 function opciones(modo){
   var fs = S.m.fechas, out = [], vistos = {};
   if (modo === 'dia') return fs.slice().reverse().map(function(f){ return { v: f, t: T.fmtFechaLarga(f) }; });
   fs.forEach(function(f){
-    var k = modo === 'semana' ? T.lunesDe(f) : T.inicioMes(f);
-    if (!vistos[k]){ vistos[k] = 1; out.push({ v: k, t: modo === 'semana' ? T.etiquetaSemana(k) : T.nombreMes(k) }); }
+    var k = modo === 'semana' ? T.lunesDe(f) : (modo === 'anio' ? f.slice(0, 4) + '-01-01' : T.inicioMes(f));
+    if (!vistos[k]){ vistos[k] = 1; out.push({ v: k, t: modo === 'semana' ? T.etiquetaSemana(k) : (modo === 'anio' ? 'Año ' + k.slice(0, 4) : T.nombreMes(k)) }); }
   });
   return out.reverse();
 }
-function valorActual(){ return S.modo === 'dia' ? snapDia(S.anchor) : (S.modo === 'semana' ? T.lunesDe(S.anchor) : T.inicioMes(S.anchor)); }
+function valorActual(){ return S.modo === 'dia' ? snapDia(S.anchor) : (S.modo === 'semana' ? T.lunesDe(S.anchor) : (S.modo === 'anio' ? S.anchor.slice(0, 4) + '-01-01' : T.inicioMes(S.anchor))); }
 function navegar(dir){            // dir: -1 = anterior (más antiguo), +1 = siguiente
   if (S.modo === 'rango'){
     var len = T.isoNum(S.rango.hasta) - T.isoNum(S.rango.desde) + 1;
@@ -1714,19 +1742,17 @@ function limitesNav(){
   return { ant: i < ops.length - 1, sig: i > 0 };
 }
 function barraPeriodo(){
-  var modos = [['dia', 'Día'], ['semana', 'Semana'], ['mes', 'Mes'], ['rango', 'Rango'], ['todo', 'Todo']];
+  var modos = [['dia', 'Día'], ['semana', 'Semana'], ['mes', 'Mes'], ['anio', 'Año'], ['rango', 'Rango']];
   var h = '<div class="periodo"><div class="seg scroll" role="group" aria-label="Tipo de periodo">' +
     modos.map(function(x){ return '<button type="button" data-act="modo" data-v="' + x[0] + '" aria-pressed="' + (S.modo === x[0]) + '">' + x[1] + '</button>'; }).join('') + '</div>';
-  if (S.modo === 'todo'){
-    h += '<div class="fila"><b>' + T.fmtFecha(T.primeraFecha(S.m)) + ' – ' + T.fmtFecha(T.ultimaFecha(S.m)) + '</b></div>';
-  } else if (S.modo === 'rango'){
+  if (S.modo === 'rango'){
     h += '<div class="rango-caja"><div class="rangos"><div><label for="r-desde">Desde</label><input class="campo" type="date" id="r-desde" data-f="desde" value="' + S.rango.desde + '" min="' + T.primeraFecha(S.m) + '" max="' + T.ultimaFecha(S.m) + '"></div>' +
       '<div><label for="r-hasta">Hasta</label><input class="campo" type="date" id="r-hasta" data-f="hasta" value="' + S.rango.hasta + '" min="' + T.primeraFecha(S.m) + '" max="' + T.ultimaFecha(S.m) + '"></div></div>' +
       '<div class="fila"><button type="button" class="btn claro peq" data-act="nav" data-v="-1">Tramo anterior</button><button type="button" class="btn claro peq" data-act="nav" data-v="1">Tramo siguiente</button></div></div>';
   } else {
     var lim = limitesNav(), cur = valorActual();
     h += '<div class="fila nav"><button type="button" class="flecha" data-act="nav" data-v="-1" aria-label="Anterior"' + (lim.ant ? '' : ' disabled') + '><svg viewBox="0 0 24 24"><polyline points="15 5 8 12 15 19"/></svg></button>' +
-      '<select class="sel" data-f="periodo" aria-label="Elegir ' + (S.modo === 'dia' ? 'día' : S.modo) + '">' +
+      '<select class="sel" data-f="periodo" aria-label="Elegir ' + (S.modo === 'dia' ? 'día' : S.modo === 'anio' ? 'año' : S.modo) + '">' +
       opciones(S.modo).map(function(o){ return '<option value="' + o.v + '"' + (o.v === cur ? ' selected' : '') + '>' + esc(o.t) + '</option>'; }).join('') + '</select>' +
       '<button type="button" class="flecha" data-act="nav" data-v="1" aria-label="Siguiente"' + (lim.sig ? '' : ' disabled') + '><svg viewBox="0 0 24 24"><polyline points="9 5 16 12 9 19"/></svg></button></div>';
   }
@@ -1737,7 +1763,7 @@ function barraPeriodo(){
 function catU(a, c){ return a.cats[c] ? a.cats[c].u : 0; }
 function ticket(per, a, comp, ac){
   var m = S.m;
-  var et = { 'día': 'Ventas del día', 'semana': 'Ventas de la semana', 'mes': 'Ventas del mes' }[per.sust] || 'Ventas del periodo';
+  var et = { 'día': 'Ventas del día', 'semana': 'Ventas de la semana', 'mes': 'Ventas del mes', 'año': 'Ventas del año' }[per.sust] || 'Ventas del periodo';
   var sub = per.etiqueta + (per.enCurso ? ' (en curso, hasta el ' + T.fmtFecha(per.hastaEf) + ')' : '');
   var aa = ac ? T.agregarEquivalente(m, a, comp) : a, v = ac ? T.pctVar(aa.c, ac.c) : null;
   var datos = [['Unidades', T.fmtNum(a.u), ac ? T.pctVar(aa.u, ac.u) : null]];
@@ -1748,7 +1774,7 @@ function ticket(per, a, comp, ac){
   var h = '<section class="ticket oscuro" aria-labelledby="t-et"><p class="et" id="t-et">' + et + '</p><p class="sub">' + esc(sub) + '</p>' +
     '<p class="cifra" style="--n:' + T.fmtEur(a.c).length + '" aria-label="' + T.fmtEur(a.c) + '">' + T.fmtEur(a.c) + '</p><div class="var">';
   if (v !== null) h += chipDelta(v) + '<span>' + esc(T.frenteA(comp.etiqueta)) + (comp.parcial ? ' ' + esc(T.textoEquivalentes(comp)) : '') + ' (' + (comp.parcial ? T.fmtEur(aa.c) + ' frente a ' : '') + T.fmtEur(ac.c) + ')</span>';
-  else if (comp && comp.interanual) h += '<span>Sin comparar con ' + esc(comp.etiqueta) + ': ' + (comp.conDatosAnt ? 'solo hay ' + comp.conDatosAnt + ' de ' + comp.nEsperados + ' días con datos.' : 'no hay datos de ese mes.') + '</span>';
+  else if (comp && comp.interanual) h += '<span>Sin comparar con ' + esc(comp.etiqueta) + ': ' + (comp.conDatosAnt ? 'solo hay ' + T.fmtNum(comp.conDatosAnt) + ' de ' + T.fmtNum(comp.nEsperados) + ' días con datos.' : 'no hay datos de ese ' + (comp.anual ? 'año' : 'mes') + '.') + '</span>';
   else if (comp && comp.fechas.length && !comp.completo) h += '<span>Sin comparar con ' + esc(comp.etiqueta) + ': faltan días con datos.</span>';
   h += '</div><div class="datos n' + datos.length + '">' + datos.map(function(d){
     var cd = d[2] === null || d[2] === undefined ? '' : claseDelta(d[2]);
@@ -1856,11 +1882,27 @@ function bloqueServicioResumen(per, comp, ac){
     kpiS('Venta por comensal', s.porComensal !== null ? T.fmtEur(Math.round(s.porComensal)) : '—', dP, s.porComensal !== null ? 'Sala y Terraza' : 'sin datos', per) +
     '</div></section>';
 }
+/* Vista anual: tabla mes a mes frente al mismo mes del año anterior. */
+function bloqueMesesAnual(per){
+  var L = T.mesesAnual(S.m, per), ya = +per.desde.slice(0, 4) - 1;
+  if (!L.some(function(x){ return x.conDatosAnt > 0; })) return '';                  // sin datos del año anterior: no hay nada que comparar
+  var nota = false;
+  var filas = L.map(function(x){
+    var nm = T.nombreMes(x.mes).split(' ')[0], cd = x.v === null ? '' : claseDelta(x.v), mk = x.parcial || x.enCurso ? '*' : '';
+    if (mk) nota = true;
+    return '<tr><td>' + esc(nm) + mk + '</td><td style="text-align:right">' + (x.dias ? T.fmtEur(x.c) : '<span class="sub-txt">sin datos</span>') + '</td>' +
+      '<td style="text-align:right">' + (x.ant !== null ? T.fmtEur(x.ant) : '<span class="sub-txt">' + (x.conDatosAnt ? 'faltan días' : 'sin datos') + '</span>') + '</td>' +
+      '<td style="text-align:right">' + (cd ? '<span class="d ' + cd + '">' + signo(x.v) + '</span>' : '—') + '</td></tr>';
+  }).join('');
+  return '<section class="bloque"><h2>Mes a mes frente a ' + ya + '</h2><p class="sub-txt">Cada mes se compara con el mismo mes de ' + ya + ' en días equivalentes (el 5 con el 5). Si en ' + ya + ' falta más de la mitad del mes, no se compara.</p>' +
+    '<div style="overflow-x:auto"><table class="sim-tabla"><thead><tr><th>Mes</th><th style="text-align:right">' + per.desde.slice(0, 4) + '</th><th style="text-align:right">' + ya + '</th><th style="text-align:right">Variación</th></tr></thead><tbody>' + filas + '</tbody></table></div>' +
+    (nota ? '<p class="nota">* Mes en curso o con días sin datos en alguno de los dos años: la variación se calcula solo con los días que tienen datos en los dos.</p>' : '') + '</section>';
+}
 function vistaResumen(){
   var m = S.m, per = T.resolverPeriodo(m, perState()), h = barraPeriodo();
   if (!per.fechas.length) return h + '<div class="vacio"><b>No hay datos en este periodo</b>Elige otro periodo con ventas cargadas.</div>';
   var a = T.agregar(m, per.fechas), comp = T.periodoComparable(m, per), ac = comp && comp.completo ? T.agregar(m, comp.fechas) : null;
-  return h + ticket(per, a, comp, ac) + bloqueServicioResumen(per, comp, ac) + '<div class="rejilla"><div>' + bloqueLectura(a, comp, per) + '</div>' +
+  return h + ticket(per, a, comp, ac) + (per.modo === 'anio' ? bloqueMesesAnual(per) : '') + bloqueServicioResumen(per, comp, ac) + '<div class="rejilla"><div>' + bloqueLectura(a, comp, per) + '</div>' +
     '<div class="rejilla dos">' + bloqueCentros(a) + bloqueCategorias(a) + '</div>' + bloqueTops(a) + bloqueMusicos(a) + '</div>';
 }
 
@@ -1871,7 +1913,7 @@ function vistaEntradas(){
   var a = T.agregar(m, per.fechas), ep = T.entradasPorProveedor(a), comp = T.periodoComparable(m, per), ac = comp && comp.completo ? T.agregar(m, comp.fechas) : null, ec = ac ? T.entradasPorProveedor(ac) : null, ea = ac ? T.entradasPorProveedor(T.agregarEquivalente(m, a, comp)) : null;
   if (!ep.total.u && !ep.total.c) return h + '<div class="vacio"><b>No hay entradas en este periodo</b>Elige otro periodo.</div>';
   var tu = ep.total.u, tc = ep.total.c, medio = tu ? Math.round(tc / tu) : 0;
-  var kpi = function(t, val, d){ var cd = d === null || d === undefined ? '' : claseDelta(d); return '<div><small>' + t + '</small><b>' + val + '</b>' + (cd ? '<em class="vd ' + cd + '">' + signo(d) + ' vs ' + (per.sust === 'día' ? 'semana ant.' : per.sust === 'mes' ? 'año ant.' : 'anterior') + '</em>' : '<em>&nbsp;</em>') + '</div>'; };
+  var kpi = function(t, val, d){ var cd = d === null || d === undefined ? '' : claseDelta(d); return '<div><small>' + t + '</small><b>' + val + '</b>' + (cd ? '<em class="vd ' + cd + '">' + signo(d) + ' vs ' + (per.sust === 'día' ? 'semana ant.' : per.sust === 'mes' || per.sust === 'año' ? 'año ant.' : 'anterior') + '</em>' : '<em>&nbsp;</em>') + '</div>'; };
   h += '<section class="bloque"><h2>Entradas · ' + esc(per.etiqueta) + '</h2><p class="sub-txt">Entradas vendidas en Puerta y Taquilla. Los cupones no cuentan.</p><div class="estadisticas">' +
     kpi('Entradas vendidas', T.fmtNum(tu), ec ? T.pctVar(ea.total.u, ec.total.u) : null) + kpi('Importe', T.fmtEur(tc), ec ? T.pctVar(ea.total.c, ec.total.c) : null) +
     kpi('Precio medio', tu ? T.fmtEur(medio) : '—', null) + kpi('Proveedores', String(ep.lista.length), null) + '</div>';
@@ -1987,7 +2029,7 @@ function vistaEvolucion(){
 var COL_COMIDAS = '#111111';
 function kpiS(t, val, d, sub, per){
   var cd = d === null || d === undefined ? '' : claseDelta(d);
-  return '<div><small>' + t + '</small><b>' + val + '</b>' + (sub ? '<em>' + sub + '</em>' : '<em>&nbsp;</em>') + (cd ? '<em class="vd ' + cd + '">' + signo(d) + ' vs ' + (per.sust === 'día' ? 'semana ant.' : per.sust === 'mes' ? 'año ant.' : 'anterior') + '</em>' : '') + '</div>';
+  return '<div><small>' + t + '</small><b>' + val + '</b>' + (sub ? '<em>' + sub + '</em>' : '<em>&nbsp;</em>') + (cd ? '<em class="vd ' + cd + '">' + signo(d) + ' vs ' + (per.sust === 'día' ? 'semana ant.' : per.sust === 'mes' || per.sust === 'año' ? 'año ant.' : 'anterior') + '</em>' : '') + '</div>';
 }
 function vacioS(t, x){ return '<div class="vacio"><b>' + t + '</b>' + x + '</div>'; }
 /* Comensales de cada día (suma de los centros que traen la fila «Comensales» del informe de Ágora) */
@@ -2311,7 +2353,7 @@ function vistaDatos(){
   h += '<section class="bloque" style="margin-top:34px"><h2>Cómo se calculan las cifras</h2><ul class="notas">' +
     '<li>Las ventas y unidades suman todos los centros de venta. Los <b>cupones no cuentan</b> en ninguna cifra, porque no tienen validez. Las <b>invitaciones y el consumo del personal</b> (categoría «Invitaciones y personal») tampoco suman: se muestran aparte en el Resumen. La fila <b>«Comensales»</b> del informe no es un producto: alimenta la pestaña Comensales.</li>' +
     '<li>Los rankings se ordenan por unidades y, a igualdad, por ventas y por nombre (o al revés si eliges «Ventas €»).</li>' +
-    '<li>Las comparativas se hacen con el mismo día de la semana anterior (día), la semana anterior (semana) o el tramo inmediatamente anterior (rango); solo se muestran cuando el periodo anterior tiene todos sus días cargados. <b>El mes se compara con el mismo mes del año anterior</b> (mismas circunstancias: vacaciones, Navidad, temporada), en días equivalentes: el día 5 con el día 5, y solo los días que tienen datos en los dos años (se avisa de cuántos faltan). Si en el año anterior falta más de la mitad del mes, no se compara. Se añade la variación <b>a igualdad de calendario</b> (venta media de cada día de la semana de este año × los lunes, martes… que tuvo ese mes el año anterior) y, como referencia, el mes anterior.</li>' +
+    '<li>Las comparativas se hacen con el mismo día de la semana anterior (día), la semana anterior (semana) o el tramo inmediatamente anterior (rango); solo se muestran cuando el periodo anterior tiene todos sus días cargados. <b>El mes se compara con el mismo mes del año anterior, y el año con el año anterior</b> (si el año está en curso, hasta el mismo día) (mismas circunstancias: vacaciones, Navidad, temporada), en días equivalentes: el día 5 con el día 5, y solo los días que tienen datos en los dos años (se avisa de cuántos faltan). Si en el año anterior falta más de la mitad del mes, no se compara. Se añade la variación <b>a igualdad de calendario</b> (venta media de cada día de la semana de este año × los lunes, martes… que tuvo ese mes el año anterior) y, como referencia, el mes anterior.</li>' +
     '<li>Cada producto pertenece a una categoría según el mapa de clasificación; si cambia, las cifras históricas se recalculan solas.</li></ul></section>';
   return h;
 }
