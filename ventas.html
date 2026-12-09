@@ -1518,7 +1518,13 @@ function cuerpoDia(j, papel){
     var tc = cob(j.ag.total);
     h += '<section class="bloque"><h2>Ventas en Ágora</h2><div class="cj-scroll"><table class="cj-tabla"><thead><tr><th>Centro</th><th class="n">Tickets</th><th class="n">Ventas</th><th class="n">Cobrado</th><th class="n">Propinas</th></tr></thead><tbody>' +
       ks.map(function(k){ var x = j.ag.centros[k]; return '<tr><td>' + esc(k) + '</td><td class="n">' + x.t + '</td><td class="n">' + eur(x.v) + '</td><td class="n">' + eur(cob(x)) + '</td><td class="n">' + (prop(x) ? eur(prop(x)) : '—') + '</td></tr>'; }).join('') +
-      '<tr class="total"><td>Total</td><td class="n">' + j.ag.total.t + '</td><td class="n">' + eur(j.ag.total.v) + '</td><td class="n">' + eur(tc) + '</td><td class="n">' + eur(prop(j.ag.total)) + '</td></tr></tbody></table></div>' +
+      '<tr class="total"><td>Total</td><td class="n">' + j.ag.total.t + '</td><td class="n">' + eur(j.ag.total.v) + '</td><td class="n">' + eur(tc) + '</td><td class="n">' + eur(prop(j.ag.total)) + '</td></tr>' +
+      (function(){ var g = gastosDia(j);
+        if (g === null) return '<tr><td>Gastos pagados de caja</td><td></td><td></td><td class="n"><small>' + (j.cierres.length ? 'sin dato' : 'sin cierre') + '</small></td><td></td></tr>';
+        return '<tr><td>Gastos pagados de caja</td><td></td><td></td><td class="n">' + (g ? '−' : '') + eur(g) + '</td><td></td></tr>' +
+          '<tr class="total"><td>Total menos gastos</td><td></td><td></td><td class="n">' + eur(tc - g) + '</td><td></td></tr>'; })() +
+      '</tbody></table></div>' +
+      '<p class="sub-txt" style="margin-top:8px">Gastos pagados de caja = la suma de los gastos que apuntan los encargados en los cierres de caja de la jornada. Se restan de lo cobrado.</p>' +
       (Math.abs(tc - j.ag.total.v) > TOLERANCIA ? '<div class="aviso warn" style="margin-top:10px">En Ágora, lo cobrado (' + eur(tc) + ') no coincide con las ventas (' + eur(j.ag.total.v) + '): diferencia ' + difTxt(tc - j.ag.total.v) + '. Puede haber tickets sin cobrar, propinas o invitaciones.</div>' : '') +
       (j.ag.cerrada ? '' : '<p class="sub-txt" style="margin-top:8px">Ojo: cuando se guardó, la jornada no estaba cerrada en Ágora.</p>') + '</section>';
   }
@@ -1579,7 +1585,26 @@ async function cargar(){
   D.cargando = true; pintar();
   try { D.datos = await pedir('leer'); D.msg = null; }
   catch (e){ if (e.codigo === 'CUADRE'){ salir(e.message); return; } D.msg = { err: e.message }; }
+  await cargarGastos();
   D.cargando = false; pintar();
+}
+/* Gastos pagados de caja de cada cierre: salen del historial de cierres (en euros) y se guardan en céntimos por fecha|turno|encargado */
+async function cargarGastos(){
+  D.gastos = null;
+  try { var l = (await API.accion('caja', { op: 'listar' }, D.token)).cierres || [], m = {};
+    l.forEach(function(x){ var k = x.fecha + '|' + x.turno + '|' + x.empleado; m[k] = (m[k] || []).concat([Math.round((Number(x.gastos) || 0) * 100)]); });
+    D.gastos = m; } catch (e){ D.gastos = null; }
+}
+/* Suma de los gastos de caja de la jornada; null si no hay cierres o no se han podido leer */
+function gastosDia(j){
+  if (!j.cierres.length || !D.gastos) return null;
+  var usados = {}, t = 0, ok = true;
+  j.cierres.forEach(function(c){
+    if (typeof c.gastos === 'number'){ t += c.gastos; return; }
+    var k = c.fecha + '|' + c.turno + '|' + c.emp, i = usados[k] || 0, l = D.gastos[k] || [];
+    if (i < l.length){ t += l[i]; usados[k] = i + 1; } else ok = false;
+  });
+  return ok ? t : null;
 }
 function salir(msg){ ponerSes(null); D.ses = null; D.datos = null; D.msg = msg ? { err: msg } : null; pintar(); }
 async function rellenar(){
@@ -1590,12 +1615,13 @@ async function rellenar(){
 }
 function csv(mes){
   var fm = D.datos.formasCierre || [], e = function(v){ return Math.round(Number(v || 0)) / 100; }, sum = {};
-  var cab = ['Jornada', 'Estado', 'Ventas Ágora', 'Cobrado Ágora', 'Propinas Ágora', 'Cierre de caja', 'Diferencia', 'Efectivo Ágora', 'Propinas Efectivo', 'Efectivo cierre'].concat(fm.map(function(k){ return etiqueta(k) + ' Ágora'; }), fm.map(function(k){ return 'Propinas ' + etiqueta(k); }), fm.map(function(k){ return etiqueta(k) + ' cierre'; }), ['Cierres']);
+  var cab = ['Jornada', 'Estado', 'Ventas Ágora', 'Cobrado Ágora', 'Gastos de caja', 'Cobrado menos gastos', 'Propinas Ágora', 'Cierre de caja', 'Diferencia', 'Efectivo Ágora', 'Propinas Efectivo', 'Efectivo cierre'].concat(fm.map(function(k){ return etiqueta(k) + ' Ágora'; }), fm.map(function(k){ return 'Propinas ' + etiqueta(k); }), fm.map(function(k){ return etiqueta(k) + ' cierre'; }), ['Cierres']);
   var filas = [cab], ac = function(i, v){ sum[i] = (sum[i] || 0) + v; return v; };
   jornadas().filter(function(d){ return d.slice(0, 7) === mes; }).forEach(function(d){
     var j = jornada(d), f = {}; j.filas.forEach(function(x){ f[x.k] = x; });
     var g = function(k, c){ return f[k] ? f[k][c] : 0; }, ambos = !!(j.ag && j.cierres.length);
-    var fila = [d.split('-').reverse().join('/'), ESTADOS[j.estado][0], j.ag ? e(j.ag.total.v) : '', j.ag ? e(j.tAg) : '', j.ag ? e(j.tPr) : '', j.cierres.length ? e(j.tCi) : '', ambos ? e(j.dif) : '',
+    var gd = gastosDia(j);
+    var fila = [d.split('-').reverse().join('/'), ESTADOS[j.estado][0], j.ag ? e(j.ag.total.v) : '', j.ag ? e(j.tAg) : '', gd === null ? '' : e(gd), j.ag && gd !== null ? e(j.tAg - gd) : '', j.ag ? e(j.tPr) : '', j.cierres.length ? e(j.tCi) : '', ambos ? e(j.dif) : '',
       j.ag ? e(g('Efectivo', 'ag')) : '', j.ag ? e(g('Efectivo', 'pr')) : '', j.cierres.length ? e(g('Efectivo', 'ci')) : '']
       .concat(fm.map(function(k){ return j.ag ? e(g(k, 'ag')) : ''; }), fm.map(function(k){ return j.ag ? e(g(k, 'pr')) : ''; }), fm.map(function(k){ return j.cierres.length ? e(g(k, 'ci')) : ''; }), [j.cierres.map(function(c){ return c.turno + ' ' + c.emp; }).join(' / ')]);
     fila.forEach(function(v, i){ if (i >= 2 && typeof v === 'number') ac(i, v); });
